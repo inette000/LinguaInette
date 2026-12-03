@@ -10,7 +10,7 @@ function storedZip(files, method = 0) {
     let offset = 0;
     for (const [name, content] of Object.entries(files)) {
         const nameBytes = encoder.encode(name);
-        const data = encoder.encode(content);
+        const data = content instanceof Uint8Array ? content : encoder.encode(content);
         const compressed = method === 8 ? deflateRawSync(data) : data;
         const local = new Uint8Array(30 + nameBytes.length + compressed.length);
         const localView = new DataView(local.buffer);
@@ -80,6 +80,29 @@ test('EPUB import follows the package spine and extracts XHTML', async () => {
     assert.equal(book.chapters.length, 1);
     assert.match(book.chapters[0].content, /Chapter one/);
     assert.match(book.chapters[0].content, /Read a book\./);
+});
+
+test('EPUB keeps safe chapter formatting, local images, and scoped book styles', async () => {
+    const bytes = await storedZip({
+        'OPS/book.opf': '<package><manifest><item id="cover" href="images/plate.png" media-type="image/png" properties="cover-image"/><item id="style" href="styles/book.css" media-type="text/css"/><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>',
+        'OPS/styles/book.css': 'p.note { color: #345; text-align: center; background-image: url(https://tracker.test/pixel); } @import url("bad.css");',
+        'OPS/chapter.xhtml': '<html><body><h2 class="chapter-title">A title</h2><p class="note">A <em>beautiful</em> sentence.</p><figure><img src="images/plate.png" alt="A plate"/><img src="images/icon.svg" alt="SVG art"/><figcaption>Plate one</figcaption></figure><script>alert(1)</script><img src="https://tracker.test/remote.png"/></body></html>',
+        'OPS/images/plate.png': new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+        'OPS/images/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><path d="M1 1" fill="url(https://tracker.test/x)"/><use href="https://tracker.test/x"/></svg>',
+    });
+    const book = await parseEpub(bytes, 'styled.epub');
+    const chapter = book.chapters[0];
+    assert.equal(book.cover, 'data:image/png;base64,iVBORw0KGgo=');
+    assert.match(chapter.html, /<h2 class="chapter-title">A title<\/h2>/);
+    assert.match(chapter.html, /<em>beautiful<\/em>/);
+    assert.match(chapter.html, /data:image\/png;base64,iVBORw0KGgo=/);
+    assert.doesNotMatch(chapter.html, /<script|tracker\.test|https:/i);
+    const svgDataUrl = chapter.html.match(/src="(data:image\/svg\+xml;base64,[^"]+)"/)?.[1];
+    assert.ok(svgDataUrl);
+    const safeSvg = Buffer.from(svgDataUrl.split(',')[1], 'base64').toString();
+    assert.doesNotMatch(safeSvg, /<script|tracker\.test|https:/i);
+    assert.match(book.stylesheet, /\.reader-book-content p\.note\{color:#345;text-align:center\}/);
+    assert.doesNotMatch(book.stylesheet, /url\(|@import|tracker\.test/i);
 });
 
 test('import and progress save round-trip through the storage interface', async () => {

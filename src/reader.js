@@ -7,6 +7,32 @@ import { translateSentence } from './translator.js';
 
 const MIME_TEXT = 'text/plain';
 const definitionCache = new Map();
+const MEDIA_TYPES = {
+    '.avif': 'image/avif',
+    '.gif': 'image/gif',
+    '.jpeg': 'image/jpeg',
+    '.jpg': 'image/jpeg',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.webp': 'image/webp',
+};
+const RICH_TAGS = new Set([
+    'a', 'abbr', 'article', 'aside', 'b', 'blockquote', 'br', 'caption', 'cite', 'code',
+    'dd', 'del', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'h1', 'h2', 'h3',
+    'h4', 'h5', 'h6', 'hr', 'i', 'img', 'li', 'ol', 'p', 'pre', 'q', 'ruby', 'rp',
+    'rt', 's', 'section', 'small', 'span', 'strong', 'sub', 'sup', 'table', 'tbody',
+    'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul',
+]);
+const STYLE_PROPERTIES = new Set([
+    'background-color', 'border', 'border-bottom', 'border-left', 'border-radius',
+    'border-top', 'color', 'display', 'font-family', 'font-size', 'font-style',
+    'font-variant', 'font-weight', 'letter-spacing', 'line-height', 'list-style',
+    'list-style-type', 'margin', 'margin-bottom', 'margin-left', 'margin-right',
+    'margin-top', 'max-height', 'max-width', 'min-height', 'min-width', 'padding',
+    'padding-bottom', 'padding-left', 'padding-right', 'padding-top', 'text-align',
+    'text-decoration', 'text-indent', 'text-transform', 'vertical-align', 'white-space',
+    'width', 'height', 'word-spacing',
+]);
 
 export function textFromHtml(html) {
     return String(html)
@@ -88,7 +114,8 @@ async function unzipEntries(input) {
         const rawName = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
         const name = normalizeZipPath(decodeName(rawName));
         cursor += 46 + nameLength + extraLength + commentLength;
-        if (!/\.(xhtml|html|htm|opf|ncx)$/i.test(name)) continue;
+        const extension = name.match(/\.[^.]+$/)?.[0].toLowerCase();
+        if (!/\.(xhtml|html|htm|opf|ncx|css|avif|gif|jpe?g|png|svg|webp)$/i.test(name)) continue;
         if (view.getUint32(localOffset, true) !== 0x04034b50) throw new Error(`Повреждена запись EPUB: ${name}`);
         const localNameLength = view.getUint16(localOffset + 26, true);
         const localExtraLength = view.getUint16(localOffset + 28, true);
@@ -98,7 +125,7 @@ async function unzipEntries(input) {
         if (method === 0) content = compressed;
         else if (method === 8) content = await inflateRaw(compressed);
         else throw new Error(`EPUB использует неподдерживаемый метод сжатия (${method}).`);
-        entries.set(name, decoder.decode(content));
+        entries.set(name, extension in MEDIA_TYPES ? content : decoder.decode(content));
     }
     return entries;
 }
@@ -109,6 +136,120 @@ function parseAttributes(tag) {
         out[match[1].toLowerCase()] = match[2] ?? match[3] ?? match[4] ?? '';
     }
     return out;
+}
+
+function sanitizeSvg(bytes) {
+    const source = new TextDecoder().decode(bytes)
+        .replace(/<(script|foreignObject|iframe|object|image)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<(script|foreignObject|iframe|object|image)\b[^>]*\/?>/gi, '')
+        .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\s+(?:xlink:)?href\s*=\s*(["'])(?!#)[\s\S]*?\1/gi, '')
+        .replace(/url\(\s*["']?(?!#)[^)]+\)/gi, 'none');
+    return new TextEncoder().encode(source);
+}
+
+function imageDataUrl(path, basePath, entries) {
+    const relative = path.split(/[?#]/, 1)[0];
+    if (!relative || relative.startsWith('data:') || relative.startsWith('/')) return '';
+    const resolved = normalizeZipPath(`${basePath.slice(0, basePath.lastIndexOf('/') + 1)}${decodeName(relative)}`);
+    let bytes = entries.get(resolved);
+    const mime = MEDIA_TYPES[resolved.match(/\.[^.]+$/)?.[0].toLowerCase()];
+    if (!(bytes instanceof Uint8Array) || !mime) return '';
+    if (mime === 'image/svg+xml') bytes = sanitizeSvg(bytes);
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function safeInlineStyle(value) {
+    return String(value || '').split(';').flatMap((declaration) => {
+        const separator = declaration.indexOf(':');
+        if (separator < 1) return [];
+        const property = declaration.slice(0, separator).trim().toLowerCase();
+        const content = declaration.slice(separator + 1).trim();
+        if (!STYLE_PROPERTIES.has(property) || !content
+            || /url\s*\(|expression|javascript:|[{}<>\\]/i.test(content)) return [];
+        return [`${property}:${content}`];
+    }).join(';');
+}
+
+function safeBookHtml(html, path, entries) {
+    const voidTags = new Set(['br', 'hr', 'img']);
+    return String(html)
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(script|style|head|title|nav|iframe|object|embed|form|input|button|video|audio|canvas)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<(script|style|head|title|nav|iframe|object|embed|form|input|button|video|audio|canvas)\b[^>]*\/?>/gi, '')
+        .replace(/<!DOCTYPE[^>]*>|<\?xml[^>]*>/gi, '')
+        .replace(/<\/?([a-z][\w:-]*)\b[^>]*>/gi, (tag, rawName) => {
+            const name = rawName.toLowerCase().split(':').at(-1);
+            if (!RICH_TAGS.has(name)) return '';
+            if (tag.startsWith('</')) return voidTags.has(name) ? '' : `</${name}>`;
+            const attrs = parseAttributes(tag);
+            const safe = [];
+            for (const [key, value] of Object.entries(attrs)) {
+                if (['alt', 'title', 'class', 'id', 'lang', 'dir', 'colspan', 'rowspan', 'start', 'scope'].includes(key)) {
+                    if (key === 'class' && !/^[\w\s-]*$/.test(value)) continue;
+                    if (key === 'id' && !/^[\w:.-]*$/.test(value)) continue;
+                    safe.push(`${key}="${escapeHtml(value)}"`);
+                } else if (key === 'style') {
+                    const style = safeInlineStyle(value);
+                    if (style) safe.push(`style="${escapeHtml(style)}"`);
+                } else if (key === 'href' && value.startsWith('#')) {
+                    safe.push(`href="${escapeHtml(value)}"`);
+                } else if (name === 'img' && key === 'src') {
+                    const src = imageDataUrl(value, path, entries);
+                    if (src) safe.push(`src="${src}"`);
+                }
+            }
+            if (name === 'img' && !safe.some((attribute) => attribute.startsWith('src='))) return '';
+            if (name === 'img') safe.push('loading="lazy"');
+            return `<${name}${safe.length ? ` ${safe.join(' ')}` : ''}${voidTags.has(name) ? '/>' : '>'}`;
+        });
+}
+
+function sanitizeBookCss(stylesheets) {
+    const rules = [];
+    for (const stylesheet of stylesheets) {
+        const source = String(stylesheet || '').replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const match of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+            const selector = match[1].trim();
+            if (!selector || selector.startsWith('@') || !/^[\w.#\s>+~*:,="'-]+$/.test(selector)) continue;
+            const declarations = safeInlineStyle(match[2]);
+            if (!declarations) continue;
+            const scoped = selector.split(',').map((part) => {
+                const clean = part.trim().replace(/^(?:html|body|:root)\b/i, '').trim();
+                return clean ? `.reader-book-content ${clean}` : '.reader-book-content';
+            });
+            rules.push(`${scoped.join(',')}{${declarations}}`);
+        }
+    }
+    return rules.join('\n');
+}
+
+function stylesheetPaths(entries) {
+    const paths = new Set([...entries.keys()].filter((name) => /\.css$/i.test(name)));
+    for (const [name, content] of entries) {
+        if (!/\.opf$/i.test(name) || typeof content !== 'string') continue;
+        for (const tag of content.matchAll(/<item\b[^>]*>/gi)) {
+            const attrs = parseAttributes(tag[0]);
+            if (attrs['media-type'] !== 'text/css' || !attrs.href) continue;
+            paths.add(normalizeZipPath(`${name.slice(0, name.lastIndexOf('/') + 1)}${decodeName(attrs.href.split(/[?#]/, 1)[0])}`));
+        }
+    }
+    return [...paths].map((path) => entries.get(path)).filter((content) => typeof content === 'string');
+}
+
+function coverDataUrl(entries) {
+    for (const [path, content] of entries) {
+        if (!/\.opf$/i.test(path) || typeof content !== 'string') continue;
+        const items = [...content.matchAll(/<item\b[^>]*>/gi)].map((match) => parseAttributes(match[0]));
+        const coverId = content.match(/<meta\b[^>]*name\s*=\s*["']cover["'][^>]*content\s*=\s*["']([^"']+)["']/i)?.[1];
+        const item = items.find((entry) => entry.id === coverId || /\bcover-image\b/i.test(entry.properties || ''));
+        if (item?.href) return imageDataUrl(item.href, path, entries);
+    }
+    return '';
 }
 
 function spinePaths(entries) {
@@ -133,13 +274,20 @@ function spinePaths(entries) {
 export async function parseEpub(input, title = 'EPUB-книга') {
     const entries = await unzipEntries(input);
     const paths = spinePaths(entries);
+    const stylesheet = sanitizeBookCss(stylesheetPaths(entries));
     const chapters = paths.map((path, index) => ({
         id: String(index),
         title: `Глава ${index + 1}`,
+        html: safeBookHtml(entries.get(path) || '', path, entries),
         content: textFromHtml(entries.get(path) || ''),
     })).filter((chapter) => chapter.content);
     if (!chapters.length) throw new Error('В EPUB не найдены главы с текстом.');
-    return { title: String(title || 'EPUB-книга').replace(/\.epub$/i, ''), chapters };
+    return {
+        title: String(title || 'EPUB-книга').replace(/\.epub$/i, ''),
+        cover: coverDataUrl(entries),
+        stylesheet,
+        chapters,
+    };
 }
 
 export async function importFile(file, store = defaultStorage, language = 'en') {
@@ -260,7 +408,7 @@ function appendWords(parent, text, lang, level, dictionary, onWord) {
         button.type = 'button';
         button.className = 'reader-word';
         button.textContent = segment.text;
-        button.addEventListener('click', () => onWord(segment.text, sentenceAt(text, segment.index, lang)));
+        button.addEventListener('click', () => onWord(segment.text, sentenceAt(text, segment.index, lang), segment.index));
         const lemma = lang === 'en' ? (lookupEn(segment.text)?.lemma || segment.text) : segment.text;
         const item = dictionary.get(`${lang}:${lemma.toLowerCase()}`);
         if (item) button.classList.add('is-saved');
@@ -276,6 +424,29 @@ function appendWords(parent, text, lang, level, dictionary, onWord) {
         cursor = segment.index + segment.text.length;
     }
     parent.append(document.createTextNode(text.slice(cursor)));
+}
+
+function decorateRichChapter(container, html, lang, level, dictionary, onWord) {
+    container.innerHTML = html;
+    const textWalker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (textWalker.nextNode()) nodes.push(textWalker.currentNode);
+    const blockSelector = 'p,li,blockquote,h1,h2,h3,h4,h5,h6,figcaption,td,th,pre';
+    for (const node of nodes) {
+        const text = node.nodeValue || '';
+        if (!text.trim()) continue;
+        const block = node.parentElement?.closest(blockSelector) || container;
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        range.setEndBefore(node);
+        const prefixLength = range.toString().length;
+        const fragment = document.createDocumentFragment();
+        appendWords(fragment, text, lang, level, dictionary, (word, _localSentence, tokenOffset) => {
+            const sentence = sentenceAt(block.textContent || text, prefixLength + tokenOffset, lang);
+            onWord(word, sentence);
+        });
+        node.replaceWith(fragment);
+    }
 }
 
 function showError(root, error) {
@@ -449,7 +620,16 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
             open.className = 'book-open';
             open.type = 'button';
             const profile = combineTextLevelProfiles((book.chapters || []).map((chapter) => chapter.levelProfile).filter(Boolean));
-            open.innerHTML = `<strong></strong><span class="muted"></span><span class="progress-track"><span></span></span>${profileMarkup(profile)}`;
+            open.innerHTML = `<span class="book-cover" aria-hidden="true"></span><span class="book-summary"><strong></strong><span class="muted"></span><span class="progress-track"><span></span></span>${profileMarkup(profile)}</span>`;
+            const cover = open.querySelector('.book-cover');
+            if (book.cover) {
+                const image = document.createElement('img');
+                image.src = book.cover;
+                image.alt = '';
+                cover.replaceChildren(image);
+            } else {
+                cover.textContent = book.title.trim().charAt(0).toLocaleUpperCase();
+            }
             open.querySelector('strong').textContent = book.title;
             open.querySelector('.muted').textContent = `${progressPercent(book)}% прочитано`;
             open.querySelector('.progress-track > span').style.width = `${progressPercent(book)}%`;
@@ -560,20 +740,45 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
         root.querySelector('[data-progress]').style.width = `${progressPercent(activeBook)}%`;
         article.innerHTML = `<header><p class="eyebrow">${escapeHtml(chapters[chapter]?.title || '')}</p><h1>${escapeHtml(activeBook.title)}</h1>${profileMarkup(chapters[chapter]?.levelProfile)}</header>`;
         const content = chapters[chapter]?.content || '';
-        content.split(/\n{2,}/).filter(Boolean).forEach((paragraph, index) => {
-            const section = document.createElement('section');
-            section.className = 'reader-paragraph';
-            const p = document.createElement('p');
-            appendWords(p, paragraph, activeBookLanguage, level, words, (word, sentence) => showWord(word, sentence, activeBook));
-            const actions = document.createElement('div');
-            actions.className = 'paragraph-actions';
-            actions.innerHTML = '<button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
-            actions.querySelector('[data-rewrite]').onclick = () => runParagraphAction(actions, paragraph, 'simplify');
-            actions.querySelector('[data-summary]').onclick = () => runParagraphAction(actions, paragraph, 'summarize');
-            section.append(p, actions);
-            section.dataset.paragraph = String(index);
-            article.append(section);
-        });
+        const richChapter = chapters[chapter]?.html;
+        if (richChapter) {
+            if (activeBook.stylesheet) {
+                const style = document.createElement('style');
+                style.dataset.bookStyles = '';
+                style.textContent = activeBook.stylesheet;
+                article.append(style);
+            }
+            const richContent = document.createElement('div');
+            richContent.className = 'reader-book-content';
+            article.append(richContent);
+            decorateRichChapter(richContent, richChapter, activeBookLanguage, level, words,
+                (word, sentence) => showWord(word, sentence, activeBook));
+            for (const paragraph of richContent.querySelectorAll('p')) {
+                if (!paragraph.textContent.trim()) continue;
+                const actions = document.createElement('div');
+                actions.className = 'paragraph-actions';
+                actions.innerHTML = '<button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
+                const text = paragraph.textContent.trim();
+                actions.querySelector('[data-rewrite]').onclick = () => runParagraphAction(actions, text, 'simplify');
+                actions.querySelector('[data-summary]').onclick = () => runParagraphAction(actions, text, 'summarize');
+                paragraph.after(actions);
+            }
+        } else {
+            content.split(/\n{2,}/).filter(Boolean).forEach((paragraph, index) => {
+                const section = document.createElement('section');
+                section.className = 'reader-paragraph';
+                const p = document.createElement('p');
+                appendWords(p, paragraph, activeBookLanguage, level, words, (word, sentence) => showWord(word, sentence, activeBook));
+                const actions = document.createElement('div');
+                actions.className = 'paragraph-actions';
+                actions.innerHTML = '<button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
+                actions.querySelector('[data-rewrite]').onclick = () => runParagraphAction(actions, paragraph, 'simplify');
+                actions.querySelector('[data-summary]').onclick = () => runParagraphAction(actions, paragraph, 'summarize');
+                section.append(p, actions);
+                section.dataset.paragraph = String(index);
+                article.append(section);
+            });
+        }
         const progress = activeBook.progress || {};
         if (progress.scrollTop) article.scrollTop = progress.scrollTop;
         const fraction = article.scrollHeight > article.clientHeight
