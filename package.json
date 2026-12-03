@@ -4,9 +4,6 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test tests/core.test.mjs && node tests/integration.mjs"
-  },
-  "devDependencies": {
-    "jsdom": "^26.1.0"
+    "test": "node --test"
   }
 }

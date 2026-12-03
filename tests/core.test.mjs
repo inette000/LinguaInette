@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { setData, lookupEn, wordInfo, analyzeText, lookupZh, pinyinOf, splitZhWord, levelLabel, setHskStandard } from '../src/levels.js';
+import { setData, lookupEn, wordInfo, analyzeText, analyzeTextLevels, lookupZh, pinyinOf, splitZhWord, levelLabel, setHskStandard } from '../src/levels.js';
 import { splitSentences, stripMarkup, tokenizeEn, segmentZh, sentenceAt } from '../src/text.js';
 import { scoreSpeech, diffWords, diffHtml, sameAnswer, similarity } from '../src/diff.js';
 import { review, buildQueue, streak, dayKey, DAY } from '../src/srs.js';
@@ -37,6 +37,15 @@ test('text analysis gives sensible levels', () => {
     assert.ok(hard.level >= 4 || hard.unknown >= 3, `hard level ${hard.level} unknown ${hard.unknown}`);
     assert.ok(hard.share > easy.share);
     assert.equal(levelLabel('en', 3), 'B1');
+});
+
+test('CEFR profile counts lemmas and includes words outside the lists', () => {
+    const profile = analyzeTextLevels('I went to school. The xqzvw student reads.');
+    assert.equal(profile.total, 8);
+    assert.equal(profile.counts.other, 1);
+    assert.deepEqual(analyzeTextLevels('went').counts, analyzeTextLevels('go').counts);
+    assert.equal(Object.values(profile.percentages).reduce((sum, value) => sum + value, 0), 100);
+    assert.equal(analyzeTextLevels('').total, 0);
 });
 
 test('sentences and markup', () => {

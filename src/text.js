@@ -1,4 +1,4 @@
-// Pure text helpers: tokenising, sentence splitting, markup stripping. No SillyTavern imports.
+// Pure text helpers: tokenising, sentence splitting and markup stripping.
 
 export const hasCJK = (s) => /[㐀-䶿一-鿿豈-﫿]/.test(s);
 export const isCJKChar = (ch) => /[㐀-䶿一-鿿豈-﫿]/.test(ch);

@@ -1,10 +1,76 @@
-// Prompts for the language tutor and parsing of the replies. Uses the user's current SillyTavern connection.
-import * as st from './st.js';
-import * as S from './state.js';
+// Optional, explicitly requested AI features use a direct OpenAI-compatible API call.
+import { storage } from './storage.js';
 import { extractJson } from './llm-parse.js';
-import { levelLabel } from './levels.js';
+import { levelLabel, levelFromSetting } from './levels.js';
 
 const NAME = { en: 'English', zh: 'Mandarin Chinese (Simplified characters)' };
+const S = {
+    get: () => ({
+        lang: storage.getSetting('language', 'en'),
+        levelEn: storage.getSetting('levelEn', 'B1'),
+        levelZh: Number(storage.getSetting('levelZh', 3)),
+        native: storage.getSetting('native', 'ru'),
+    }),
+    userLevel: () => {
+        const lang = storage.getSetting('language', 'en');
+        return levelFromSetting(lang, storage.getSetting(lang === 'zh' ? 'levelZh' : 'levelEn', lang === 'zh' ? 3 : 'B1'));
+    },
+    nativeName: () => ({ ru: 'Russian', en: 'English', uk: 'Ukrainian', kk: 'Kazakh' }[storage.getSetting('native', 'ru')] || 'Russian'),
+};
+
+export const DEFAULT_API_SETTINGS = Object.freeze({
+    apiBase: 'https://api.openai.com/v1',
+    apiModel: 'gpt-4o-mini',
+    apiKey: '',
+});
+
+export function getApiSettings(store = storage) {
+    return Object.fromEntries(Object.entries(DEFAULT_API_SETTINGS).map(([key, fallback]) => [key, store.getSetting(key, fallback)]));
+}
+
+export async function chatCompletion(messages, { settings = getApiSettings(), signal, fetchImpl = globalThis.fetch, maxTokens = 1200 } = {}) {
+    if (!Array.isArray(messages) || messages.length === 0) throw new TypeError('At least one chat message is required.');
+    if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable in this browser.');
+    const base = String(settings.apiBase || '').trim().replace(/\/+$/, '');
+    const model = String(settings.apiModel || '').trim();
+    if (!base || !model) throw new Error('Укажите адрес API и название модели в настройках.');
+    const headers = { 'Content-Type': 'application/json' };
+    if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+    const response = await fetchImpl(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({ model, messages, temperature: 0.4, max_tokens: maxTokens }),
+    });
+    if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        const hint = response.status === 401 ? ' Добавьте API-ключ в настройках.' : '';
+        throw new Error(`LLM API вернул ${response.status}${hint}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
+    }
+    const result = await response.json();
+    const content = result?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) throw new Error('LLM API вернул пустой ответ.');
+    return content.trim();
+}
+
+async function generate({ prompt, system = '', maxTokens = 800 }) {
+    return chatCompletion([
+        { role: 'system', content: system },
+        { role: 'user', content: prompt },
+    ], { settings: getApiSettings(), maxTokens });
+}
+
+export async function rewriteParagraph(text, action = 'simplify', { lang = 'en', level = 'B1', ...options } = {}) {
+    const task = action === 'summarize'
+        ? 'Summarize the paragraph in one or two sentences in Russian. Keep only the key information.'
+        : lang === 'zh'
+            ? `Rewrite the paragraph in simpler Chinese for an HSK ${level} learner while preserving its main meaning.`
+            : `Rewrite the paragraph in simpler English at CEFR ${level} while preserving its main meaning.`;
+    return chatCompletion([
+        { role: 'system', content: `You are a concise reading assistant. ${task} Return only the result.` },
+        { role: 'user', content: String(text || '') },
+    ], options);
+}
 
 export const CATS = {
     en: ['article', 'tense', 'preposition', 'agreement', 'plural', 'word_order', 'vocabulary', 'spelling', 'punctuation', 'other'],
@@ -24,10 +90,10 @@ export function context() {
 const system = (c) => `You are a patient, precise ${NAME[c.lang]} tutor for a ${c.native}-speaking learner at level ${c.level}. Reply with ONE valid JSON value only: no markdown fences, no text before or after it. Write every explanation in ${c.native}; keep examples and corrections in ${NAME[c.lang]}.`;
 
 async function askJson(c, user, maxTokens = 900) {
-    let raw = await st.generate({ prompt: user, system: system(c), maxTokens });
+    let raw = await generate({ prompt: user, system: system(c), maxTokens });
     let j = extractJson(raw);
     if (!j) {
-        raw = await st.generate({ prompt: user + '\n\nIMPORTANT: answer with valid JSON only.', system: system(c), maxTokens: maxTokens + 300 });
+        raw = await generate({ prompt: user + '\n\nIMPORTANT: answer with valid JSON only.', system: system(c), maxTokens: maxTokens + 300 });
         j = extractJson(raw);
     }
     if (!j) throw new Error('Модель ответила не в том формате. Попробуйте ещё раз или выберите другую модель.');
@@ -64,7 +130,7 @@ export async function explainWord(word, sentence, c = context()) {
 }
 
 export async function simplifyText(text, c = context()) {
-    const raw = await st.generate({
+    const raw = await generate({
         system: `You rewrite ${NAME[c.lang]} texts for learners. Output ONLY the rewritten text, nothing else.`,
         prompt: `Rewrite the text below so a ${c.level} learner understands it: use ${c.level} or easier vocabulary and shorter sentences, keep every event, the tone and the speaker's voice, keep direct speech and action markers like *...* as they are.\n\nText:\n${text}`,
         maxTokens: Math.min(1500, 200 + text.length),
@@ -74,7 +140,7 @@ export async function simplifyText(text, c = context()) {
 
 export async function translateLLM(text, to = 'ru') {
     const target = { ru: 'Russian', en: 'English', uk: 'Ukrainian', kk: 'Kazakh' }[to] || 'Russian';
-    const raw = await st.generate({
+    const raw = await generate({
         system: 'You are a translation engine. Output ONLY the translation, with no notes or quotes.',
         prompt: `Translate into ${target}:\n\n${text}`,
         maxTokens: Math.min(1800, 150 + text.length * 2),

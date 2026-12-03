@@ -1,17 +1,17 @@
-// Built-in sentence banks (data/sentences_en.json, data/sentences_zh.json). Optional: every user of this module copes with an empty bank.
-import * as st from './st.js';
+// Built-in sentence banks are fetched from the app's own static data directory.
 import { EN_LEVELS } from './levels.js';
 
 let banks = null;
+const DATA_URL = new URL('../data/', import.meta.url);
 
 export async function loadBanks() {
     if (banks) return banks;
     const out = { en: {}, zh: {} };
     await Promise.all(['en', 'zh'].map(async (l) => {
         try {
-            const r = await fetch(st.baseUrl + `sentences_${l}.json`);
+            const r = await fetch(new URL(`sentences_${l}.json`, DATA_URL));
             if (r.ok) out[l] = await r.json();
-        } catch { /* optional */ }
+        } catch (error) { console.warn(`Could not load ${l} sentence bank.`, error); }
     }));
     banks = out;
     return banks;

@@ -1,9 +1,15 @@
 // Text-to-speech and speech recognition through the browser's Web Speech API.
-import * as S from './state.js';
+import { storage } from './storage.js';
 import { splitSentences } from './text.js';
 
 const hasWindow = typeof window !== 'undefined';
 const TAG = { en: 'en-US', zh: 'zh-CN' };
+const S = { get: () => ({
+    lang: storage.getSetting('language', 'en'),
+    voiceEn: storage.getSetting('voiceEn', ''),
+    voiceZh: storage.getSetting('voiceZh', ''),
+    ttsRate: storage.getSetting('ttsRate', 0.9),
+}) };
 let voices = [];
 let token = 0;
 let audioEl = null;
@@ -84,7 +90,7 @@ const SR = hasWindow ? (window.SpeechRecognition || window.webkitSpeechRecogniti
 export const asrSupported = () => !!SR;
 
 export function micIssue() {
-    if (!SR) return 'Распознавание речи не поддерживается этим браузером. Откройте SillyTavern в Chrome, Edge или Safari.';
+    if (!SR) return 'Распознавание речи не поддерживается этим браузером.';
     if (hasWindow && window.isSecureContext === false) return 'Для микрофона нужен защищённый адрес: https:// или localhost. Сейчас страница открыта по обычному http — браузер блокирует микрофон.';
     return '';
 }

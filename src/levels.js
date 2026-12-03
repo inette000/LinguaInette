@@ -2,6 +2,14 @@
 import { tokenizeEn, segmentZh, splitSentences, normWord, hasCJK, isCJKChar, countUnits } from './text.js';
 
 export const EN_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+export const CEFR_PROFILE_BUCKETS = [
+    { key: 'A1', label: 'A1' },
+    { key: 'A2', label: 'A2' },
+    { key: 'B1', label: 'B1' },
+    { key: 'B2', label: 'B2' },
+    { key: 'C1-C2', label: 'C1+' },
+    { key: 'other', label: 'Прочее' },
+];
 
 let EN = null;   // { main: Map, approx: Map, forms: {} }
 let ZH = null;   // { hsk: {}, chars: {}, std: 3 }
@@ -232,6 +240,45 @@ export function analyzeText(text, lang, userLevel) {
     const total = levels.length + unknown;
     const aboveCount = levels.filter((l) => l > userLevel).length + unknown;
     return { level, units, sentences: sents.length, avgLen, above, unknown, share: total ? aboveCount / total : 0 };
+}
+
+/** Word-frequency distribution for the English CEFR profile, including words outside the lists. */
+export function analyzeTextLevels(text) {
+    const counts = Object.fromEntries(CEFR_PROFILE_BUCKETS.map(({ key }) => [key, 0]));
+    for (const { text: surface } of tokenizeEn(String(text ?? ''))) {
+        const info = lookupEn(surface);
+        const bucket = !info ? 'other' : info.idx >= 4 ? 'C1-C2' : EN_LEVELS[info.idx];
+        counts[bucket] += 1;
+    }
+    return profileFromCounts(counts);
+}
+
+export function combineTextLevelProfiles(profiles) {
+    const counts = Object.fromEntries(CEFR_PROFILE_BUCKETS.map(({ key }) => [key, 0]));
+    for (const profile of profiles) {
+        for (const { key } of CEFR_PROFILE_BUCKETS) counts[key] += profile?.counts?.[key] || 0;
+    }
+    return profileFromCounts(counts);
+}
+
+function profileFromCounts(counts) {
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    const percentages = Object.fromEntries(CEFR_PROFILE_BUCKETS.map(({ key }) => [key, 0]));
+    if (total) {
+        const shares = CEFR_PROFILE_BUCKETS.map(({ key }) => {
+            const exact = counts[key] * 100 / total;
+            percentages[key] = Math.floor(exact);
+            return { key, remainder: exact - percentages[key] };
+        }).sort((a, b) => b.remainder - a.remainder);
+        let remaining = 100 - Object.values(percentages).reduce((sum, percent) => sum + percent, 0);
+        for (let i = 0; i < remaining; i++) percentages[shares[i].key] += 1;
+    }
+    return {
+        total,
+        counts,
+        percentages,
+        distribution: CEFR_PROFILE_BUCKETS.map(({ key, label }) => ({ key, label, count: counts[key], percent: percentages[key] })),
+    };
 }
 
 const levelWordCache = {};
