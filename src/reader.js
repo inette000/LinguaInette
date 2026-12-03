@@ -463,6 +463,9 @@ function showError(root, error) {
 export async function mountReader(root, { store = defaultStorage, lang = 'en', level = 'B1', setLang, initialBook = null, shareNotice = '' } = {}) {
     let activeBook = null;
     let activeBookLanguage = lang;
+    let playbackRequest = 0;
+    let playbackActive = false;
+    let playbackPaused = false;
     let scrollTimer;
     let activeArticle = null;
     let pendingProgress = null;
@@ -470,7 +473,9 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
     let wordRequest = 0;
     let bookRequest = 0;
     let libraryRequest = 0;
+    let lastReaderScrollTop = 0;
     let disposed = false;
+    const appShell = root.closest('.app-shell');
     const dialog = document.querySelector('#word-sheet');
     const card = document.querySelector('#word-card');
 
@@ -482,6 +487,52 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
         pendingProgress = null;
         try { activeBook = await saveProgress(activeBook, progress, store); }
         catch (error) { console.error('Could not save reading progress.', error); }
+    }
+
+    function updatePlaybackUi(message = '') {
+        const pauseButton = root.querySelector('[data-pause-reader]');
+        const stopButton = root.querySelector('[data-stop-reader]');
+        if (pauseButton) {
+            pauseButton.textContent = playbackPaused ? '▶' : 'Ⅱ';
+            pauseButton.setAttribute('aria-label', playbackPaused ? 'Продолжить озвучивание' : 'Пауза');
+            pauseButton.disabled = !playbackActive;
+        }
+        if (stopButton) stopButton.disabled = !playbackActive;
+        const status = root.querySelector('[data-audio-status]');
+        if (status) status.textContent = message;
+    }
+
+    async function playReaderText(text, message = 'Озвучиваем…') {
+        const request = ++playbackRequest;
+        speech.stop();
+        playbackPaused = false;
+        playbackActive = true;
+        updatePlaybackUi(message);
+        try {
+            await speech.speak(text, {
+                lang: activeBookLanguage,
+                rate: Number(root.querySelector('[data-speech-rate]')?.value || store.getSetting('restSpeechRate', 1)),
+            });
+            if (request === playbackRequest) {
+                playbackActive = false;
+                playbackPaused = false;
+                updatePlaybackUi('Озвучивание завершено.');
+            }
+        } catch (error) {
+            if (request === playbackRequest) {
+                playbackActive = false;
+                playbackPaused = false;
+                updatePlaybackUi(error.message);
+            }
+        }
+    }
+
+    function stopReaderAudio() {
+        playbackRequest += 1;
+        speech.stop();
+        playbackActive = false;
+        playbackPaused = false;
+        updatePlaybackUi('Озвучивание остановлено.');
     }
 
     async function showWord(word, sentence, sourceBook = activeBook) {
@@ -569,6 +620,8 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
 
     function renderLibrary() {
         const requestId = ++libraryRequest;
+        stopReaderAudio();
+        appShell?.classList.remove('is-reader-chrome-hidden');
         root.classList.remove('reader-rest-mode');
         void flushProgress();
         root.innerHTML = `<section class="page-heading"><div><p class="eyebrow">Библиотека</p><h1>Что будем читать?</h1></div><label class="select-label">Язык<select data-lang aria-label="Язык текста"><option value="en">English</option><option value="zh">中文</option></select></label></section>
@@ -668,6 +721,8 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
     }
 
     async function openBook(book) {
+        stopReaderAudio();
+        appShell?.classList.remove('is-reader-chrome-hidden');
         libraryRequest += 1;
         const requestId = ++bookRequest;
         let loadedBook = await store.getBook(book.id) || book;
@@ -697,7 +752,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
         activeChapter = chapter;
         const words = new Map((await store.getCards()).map((entry) => [entry.id, entry]));
         if (disposed || requestId !== bookRequest) return;
-        root.innerHTML = `<section class="reader-toolbar"><button class="button secondary" data-back>← Библиотека</button><div class="chapter-controls"><button class="icon-button" data-chapter="prev" aria-label="Предыдущая глава">‹</button><span>${chapter + 1} / ${chapters.length}</span><button class="icon-button" data-chapter="next" aria-label="Следующая глава">›</button></div><div class="reader-tools"><button class="button secondary" data-relax-toggle>Просто читать</button><button class="icon-button" data-font-down aria-label="Уменьшить шрифт">A−</button><button class="icon-button" data-font-up aria-label="Увеличить шрифт">A+</button><button class="icon-button" data-bookmark aria-label="Добавить закладку">☆</button></div><div class="reader-speech-tools"><button class="button secondary" data-speak-reader>Озвучить</button><label class="speech-rate-label">Скорость<select data-speech-rate aria-label="Скорость озвучки"><option value="0.85">0.85×</option><option value="1">1.0×</option><option value="1.15">1.15×</option></select></label></div></section><div class="reader-progress"><span data-progress></span></div><article class="reader" data-reader></article>`;
+        root.innerHTML = `<section class="reader-toolbar"><button class="button secondary" data-back>← Библиотека</button><div class="chapter-controls"><button class="icon-button" data-chapter="prev" aria-label="Предыдущая глава">‹</button><span>${chapter + 1} / ${chapters.length}</span><button class="icon-button" data-chapter="next" aria-label="Следующая глава">›</button></div><div class="reader-tools"><button class="button secondary" data-relax-toggle>Просто читать</button><button class="icon-button" data-font-down aria-label="Уменьшить шрифт">A−</button><button class="icon-button" data-font-up aria-label="Увеличить шрифт">A+</button><button class="icon-button" data-bookmark aria-label="Добавить закладку">☆</button></div><div class="reader-speech-tools"><button class="button secondary" data-speak-reader aria-label="Озвучить главу">▶</button><button class="button secondary" data-pause-reader aria-label="Пауза" disabled>Ⅱ</button><button class="button secondary" data-stop-reader aria-label="Остановить озвучивание" disabled>■</button><label class="speech-rate-label">Скорость<select data-speech-rate aria-label="Скорость озвучки"><option value="0.85">0.85×</option><option value="1">1.0×</option><option value="1.15">1.15×</option></select></label><span data-audio-status class="audio-status" aria-live="polite"></span></div></section><div class="reader-progress"><span data-progress></span></div><article class="reader" data-reader></article>`;
         const restMode = !!store.getSetting('readerRestMode', false);
         root.classList.toggle('reader-rest-mode', restMode);
         root.querySelector('[data-relax-toggle]').textContent = restMode ? 'Вернуться к анализу' : 'Просто читать';
@@ -710,9 +765,16 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
         };
         root.querySelector('[data-speech-rate]').onchange = (event) => store.setSetting('restSpeechRate', Number(event.target.value));
         root.querySelector('[data-speak-reader]').disabled = !speech.ttsSupported();
-        root.querySelector('[data-speak-reader]').onclick = () => {
-            void speech.speak(content, { lang: activeBookLanguage, rate: Number(root.querySelector('[data-speech-rate]').value) });
+        root.querySelector('[data-speak-reader]').onclick = () => { void playReaderText(content); };
+        root.querySelector('[data-stop-reader]').onclick = stopReaderAudio;
+        root.querySelector('[data-pause-reader]').onclick = () => {
+            if (!playbackActive) return;
+            playbackPaused = !playbackPaused;
+            if (playbackPaused) speech.pause();
+            else speech.resume();
+            updatePlaybackUi(playbackPaused ? 'Пауза.' : 'Озвучиваем…');
         };
+        updatePlaybackUi();
         const article = root.querySelector('[data-reader]');
         activeArticle = article;
         article.style.fontSize = `${store.getSetting('fontSize', 20)}px`;
@@ -757,8 +819,11 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
                 if (!paragraph.textContent.trim()) continue;
                 const actions = document.createElement('div');
                 actions.className = 'paragraph-actions';
-                actions.innerHTML = '<button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
+                actions.innerHTML = '<button type="button" data-speak-from aria-label="Начать озвучивание отсюда">▶ Слушать отсюда</button><button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
                 const text = paragraph.textContent.trim();
+                const speakButton = actions.querySelector('[data-speak-from]');
+                speakButton.disabled = !speech.ttsSupported();
+                speakButton.onclick = () => { void playReaderText(text, 'Озвучиваем абзац…'); };
                 actions.querySelector('[data-rewrite]').onclick = () => runParagraphAction(actions, text, 'simplify');
                 actions.querySelector('[data-summary]').onclick = () => runParagraphAction(actions, text, 'summarize');
                 paragraph.after(actions);
@@ -771,7 +836,10 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
                 appendWords(p, paragraph, activeBookLanguage, level, words, (word, sentence) => showWord(word, sentence, activeBook));
                 const actions = document.createElement('div');
                 actions.className = 'paragraph-actions';
-                actions.innerHTML = '<button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
+                actions.innerHTML = '<button type="button" data-speak-from aria-label="Начать озвучивание отсюда">▶ Слушать отсюда</button><button type="button" data-rewrite>Пересказать проще (B1)</button><button type="button" data-summary>О чём абзац?</button>';
+                const speakButton = actions.querySelector('[data-speak-from]');
+                speakButton.disabled = !speech.ttsSupported();
+                speakButton.onclick = () => { void playReaderText(paragraph, 'Озвучиваем абзац…'); };
                 actions.querySelector('[data-rewrite]').onclick = () => runParagraphAction(actions, paragraph, 'simplify');
                 actions.querySelector('[data-summary]').onclick = () => runParagraphAction(actions, paragraph, 'summarize');
                 section.append(p, actions);
@@ -781,6 +849,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
         }
         const progress = activeBook.progress || {};
         if (progress.scrollTop) article.scrollTop = progress.scrollTop;
+        lastReaderScrollTop = article.scrollTop;
         const fraction = article.scrollHeight > article.clientHeight
             ? (article.scrollTop + article.clientHeight) / article.scrollHeight
             : 1;
@@ -791,6 +860,14 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
             void flushProgress();
         }
         article.onscroll = () => {
+            const currentScrollTop = article.scrollTop;
+            const compactViewport = window.matchMedia?.('(max-width: 700px)').matches;
+            if (!compactViewport || currentScrollTop < 16 || currentScrollTop < lastReaderScrollTop - 4) {
+                appShell?.classList.remove('is-reader-chrome-hidden');
+            } else if (currentScrollTop > lastReaderScrollTop + 4) {
+                appShell?.classList.add('is-reader-chrome-hidden');
+            }
+            lastReaderScrollTop = currentScrollTop;
             clearTimeout(scrollTimer);
             const fraction = article.scrollHeight > article.clientHeight
                 ? (article.scrollTop + article.clientHeight) / article.scrollHeight
@@ -842,6 +919,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', l
     if (initialBook) await openBook(initialBook);
     return () => {
         disposed = true;
+        stopReaderAudio();
         bookRequest += 1;
         if (activeArticle?.isConnected && activeBook) {
             const fraction = activeArticle.scrollHeight > activeArticle.clientHeight

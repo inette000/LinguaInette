@@ -1,4 +1,4 @@
-const CACHE = 'lingua-tavern-pwa-v13';
+const CACHE = 'lingua-tavern-pwa-v15';
 const APP_SHELL = [
   './',
   './index.html',

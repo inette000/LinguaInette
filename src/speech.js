@@ -37,6 +37,14 @@ export function stop() {
     if (audioEl) { audioEl.pause(); audioEl = null; }
 }
 
+export function pause() {
+    if (ttsSupported() && speechSynthesis.speaking) speechSynthesis.pause();
+}
+
+export function resume() {
+    if (ttsSupported() && speechSynthesis.paused) speechSynthesis.resume();
+}
+
 function chunks(text, lang) {
     const out = [];
     for (const s of splitSentences(text, lang)) {
