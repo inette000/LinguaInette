@@ -3,9 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111827">
+  <meta name="theme-color" content="#fffefa">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Lingua Tavern">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="description" content="Офлайн-читалка с карточками слов и практикой языка.">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./style.css">
   <title>Lingua Tavern — читалка</title>
@@ -27,6 +32,11 @@
     <form method="dialog" class="sheet-close"><button type="submit" aria-label="Закрыть">×</button></form>
     <div id="word-card"></div>
   </dialog>
+  <dialog id="panel-sheet" class="bottom-sheet tall-sheet" aria-label="Панель читалки">
+    <form method="dialog" class="sheet-close"><button type="submit" aria-label="Закрыть">×</button></form>
+    <div id="panel-body"></div>
+  </dialog>
+  <noscript><p style="padding:24px">Для работы приложения нужен JavaScript.</p></noscript>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>

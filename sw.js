@@ -1,10 +1,14 @@
-const CACHE = 'lingua-tavern-pwa-v15';
+const CACHE = 'lingua-tavern-pwa-v17';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './style.css',
   './icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/maskable-512.png',
+  './icons/apple-touch-icon.png',
   './src/storage.js',
   './src/reader.js',
   './src/app.js',
@@ -16,6 +20,9 @@ const APP_SHELL = [
   './src/levels.js',
   './src/bank.js',
   './src/srs.js',
+  './src/known.js',
+  './src/activity.js',
+  './src/article.js',
   './src/speech.js',
   './data/en_cefr.json',
   './data/en_forms.json',
@@ -38,17 +45,24 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate') {
+    // Network first so a fresh deploy shows up; the cached shell keeps the app (and ?share=1 launches) working offline.
     event.respondWith(fetch(request).catch(async () =>
       (await caches.match(new URL('./index.html', self.location.href)))
       || (await caches.match(new URL('./', self.location.href)))
       || Response.error()));
     return;
   }
-  event.respondWith(caches.match(request).then((cached) => cached || fetch(request).then((response) => {
-    if (response.ok) {
-      const copy = response.clone();
-      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, copy)));
+  // Stale-while-revalidate: instant offline-capable answers, silently refreshed in the background.
+  event.respondWith(caches.open(CACHE).then(async (cache) => {
+    const cached = await cache.match(request);
+    const refresh = fetch(request).then((response) => {
+      if (response.ok) cache.put(request, response.clone());
+      return response;
+    });
+    if (cached) {
+      event.waitUntil(refresh.catch(() => {}));
+      return cached;
     }
-    return response;
-  })));
+    return refresh;
+  }));
 });

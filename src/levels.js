@@ -297,3 +297,25 @@ export function sentenceLevel(text, lang) {
     const a = analyzeText(text, lang, 99);
     return a.level;
 }
+
+/**
+ * Words of a text that are above the learner's level (numeric: CEFR A1=1…C2=6 / HSK 1…7), most frequent first.
+ * `skip(key)` hides words the learner already knows or saved. Each entry keeps one example sentence.
+ */
+export function chapterVocabulary(text, lang, userLevel, { skip = () => false, limit = 60 } = {}) {
+    const found = new Map();
+    for (const sentence of splitSentences(String(text ?? ''), lang)) {
+        const seen = new Set();
+        const tokens = lang === 'zh'
+            ? segmentZh(sentence.text).filter((part) => part.word)
+            : tokenizeEn(sentence.text);
+        for (const token of tokens) {
+            const info = wordInfo(lang, token.text);
+            if (!info.known || info.level <= userLevel || skip(info.key)) continue;
+            const entry = found.get(info.key) || { key: info.key, lemma: info.lemma, level: info.level, approx: info.approx, count: 0, example: sentence.text, pinyin: info.pinyin || '', gloss: info.gloss || '', surface: token.text };
+            if (!seen.has(info.key)) { entry.count += 1; seen.add(info.key); }
+            found.set(info.key, entry);
+        }
+    }
+    return [...found.values()].sort((a, b) => b.count - a.count || a.level - b.level || a.key.localeCompare(b.key)).slice(0, limit);
+}

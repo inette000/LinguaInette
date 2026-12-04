@@ -123,3 +123,16 @@ export function capitalize(s) {
     s = String(s ?? '');
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/** 'zh' / 'en' when the text clearly is Chinese or Latin-script, '' when unsure (e.g. Cyrillic). */
+export function detectLanguage(text) {
+    const sample = String(text ?? '').slice(0, 4000);
+    const cjk = (sample.match(/[㐀-䶿一-鿿豈-﫿]/g) || []).length;
+    const latin = (sample.match(/[A-Za-z]/g) || []).length;
+    const other = (sample.match(/[\u0400-\u04ff]/g) || []).length;
+    const total = cjk + latin + other;
+    if (total < 20) return '';
+    if (cjk / total >= 0.2) return 'zh';
+    if (latin / total >= 0.7) return 'en';
+    return '';
+}
