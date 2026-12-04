@@ -582,6 +582,8 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
     let bookRequest = 0;
     let libraryRequest = 0;
     let lastReaderScrollTop = 0;
+    let scrollFrame = 0;
+    let detachReaderScroll = null;
     let disposed = false;
     let known = loadKnown(store);
     let savedCards = new Map();
@@ -604,6 +606,55 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         const now = Date.now();
         if (lastTick && now - lastTick < 45000) pendingSeconds += (now - lastTick) / 1000;
         lastTick = now;
+    }
+
+    // The page itself scrolls (not an inner box): smoother on phones and no cut-off card edge.
+    const pageTop = () => window.scrollY || document.documentElement.scrollTop || 0;
+    /** Pixels of the text that are already above the top of the screen. */
+    const readerScrolled = (article = activeArticle) => Math.max(0, Math.round(-article.getBoundingClientRect().top));
+    /** 0..1: how much of the chapter has been reached by the bottom edge of the screen. */
+    function readerFraction(article = activeArticle) {
+        const { top, height } = article.getBoundingClientRect();
+        return height ? Math.max(0, Math.min(1, (window.innerHeight - top) / height)) : 1;
+    }
+    function scrollReaderTo(offset, behavior = 'auto') {
+        window.scrollTo({ top: activeArticle.getBoundingClientRect().top + pageTop() + offset, behavior });
+    }
+    function setReaderProgress(percent) {
+        const bar = root.querySelector('[data-progress]');
+        if (bar) bar.style.transform = `scaleX(${Math.max(0, Math.min(100, percent)) / 100})`;
+    }
+    /** One passive, frame-throttled listener: hides the bars while reading down, saves progress. */
+    function bindReaderScroll(article, chapter, chapterCount) {
+        detachReaderScroll?.();
+        const compact = window.matchMedia?.('(max-width: 700px)');
+        let down = 0;
+        let up = 0;
+        lastReaderScrollTop = pageTop();
+        const update = () => {
+            scrollFrame = 0;
+            if (!article.isConnected) return;
+            touchActivity();
+            const y = pageTop();
+            const delta = y - lastReaderScrollTop;
+            lastReaderScrollTop = y;
+            if (delta > 0) { down += delta; up = 0; } else if (delta < 0) { up -= delta; down = 0; }
+            if (!compact?.matches || y < 16 || up > 10) appShell?.classList.remove('is-reader-chrome-hidden');
+            else if (down > 12) appShell?.classList.add('is-reader-chrome-hidden');
+            const percent = Math.max(progressPercent(activeBook), Math.min(100, Math.round((chapter + readerFraction(article)) / chapterCount * 100)));
+            pendingProgress = { chapter, percent, scrollTop: readerScrolled(article) };
+            setReaderProgress(percent);
+            clearTimeout(scrollTimer);
+            scrollTimer = setTimeout(() => { void flushProgress(); }, 400);
+        };
+        const onScroll = () => { if (!scrollFrame) scrollFrame = requestAnimationFrame(update); };
+        window.addEventListener('scroll', onScroll, { passive: true });
+        detachReaderScroll = () => {
+            window.removeEventListener('scroll', onScroll);
+            cancelAnimationFrame(scrollFrame);
+            scrollFrame = 0;
+            detachReaderScroll = null;
+        };
     }
 
     async function flushProgress() {
@@ -642,16 +693,16 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
     }
 
     function firstVisibleBlockIndex(blocks) {
-        const top = activeArticle.getBoundingClientRect().top + 24;
+        const top = Math.max(activeArticle.getBoundingClientRect().top, 0) + 24;
         const index = blocks.findIndex((block) => block.getBoundingClientRect().bottom > top);
         return Math.max(0, index);
     }
 
     function scrollBlockIntoComfort(block) {
-        const box = activeArticle.getBoundingClientRect();
         const rect = block.getBoundingClientRect();
-        if (rect.top >= box.top + 40 && rect.bottom <= box.bottom - 40) return;
-        activeArticle.scrollTo({ top: rect.top - box.top + activeArticle.scrollTop - box.height / 3, behavior: 'smooth' });
+        const height = window.innerHeight;
+        if (rect.top >= 80 && rect.bottom <= height - 80) return;
+        window.scrollTo({ top: pageTop() + rect.top - height / 3, behavior: 'smooth' });
     }
 
     function clearSpeaking() {
@@ -866,6 +917,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         activeArticle.style.setProperty('--reader-font', FONTS[store.getSetting('readerFont', 'serif')] || FONTS.serif);
         activeArticle.style.lineHeight = String(LINE_HEIGHTS[store.getSetting('readerLineHeight', 'normal')] || LINE_HEIGHTS.normal);
         activeArticle.dataset.highlight = store.getSetting('highlight', 'above');
+        activeArticle.dataset.tools = store.getSetting('paragraphTools', 'tap');
         activeArticle.dataset.pinyin = store.getSetting('pinyin', 'unknown');
     }
 
@@ -890,6 +942,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
                     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', { dark: '#171d1b', sepia: '#eee3d1' }[v] || '#fffefa');
                 })),
                 setting('Подсветка слов', segmented([['above', 'Выше уровня'], ['levels', 'По уровням'], ['saved', 'Сохранённые'], ['off', 'Выкл.']], store.getSetting('highlight', 'above'), (v) => { store.setSetting('highlight', v); applyTypography(); })),
+                setting('Кнопки под абзацами', segmented([['tap', 'По «⋯»'], ['always', 'Всегда'], ['off', 'Скрыть']], store.getSetting('paragraphTools', 'tap'), (v) => { store.setSetting('paragraphTools', v); applyTypography(); })),
             );
             if (activeBookLanguage === 'zh') {
                 body.append(setting('Пиньинь над словами', segmented([['unknown', 'Сложные'], ['all', 'Все'], ['off', 'Нет']], store.getSetting('pinyin', 'unknown'), (v) => { store.setSetting('pinyin', v); applyTypography(); })));
@@ -1014,6 +1067,8 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         appShell?.classList.remove('is-reader-chrome-hidden');
         root.classList.remove('reader-rest-mode');
         void flushProgress();
+        detachReaderScroll?.();
+        window.scrollTo(0, 0);
         const minutes = readingSecondsToday(store);
         root.innerHTML = `<section class="page-heading"><div><p class="eyebrow">Библиотека${minutes >= 60 ? ` · сегодня ${formatMinutes(minutes)}` : ''}</p><h1>Что будем читать?</h1></div><label class="select-label">Язык<select data-lang aria-label="Язык текста"><option value="en">English</option><option value="zh">中文</option></select></label></section>
           <p data-share-notice class="share-notice" hidden></p>
@@ -1151,7 +1206,18 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         const lvlText = levelText(activeBookLanguage);
         const actions = document.createElement('div');
         actions.className = 'paragraph-actions';
-        actions.innerHTML = `<button type="button" data-speak-from aria-label="Начать озвучивание отсюда">▶ Слушать отсюда</button><button type="button" data-translate>Перевести</button><button type="button" data-rewrite>Проще (${escapeHtml(lvlText)})</button><button type="button" data-summary>О чём абзац?</button>`;
+        actions.innerHTML = `<button type="button" class="tools-toggle" data-tools-toggle aria-expanded="false" aria-label="Действия с абзацем">⋯</button><button type="button" data-speak-from aria-label="Начать озвучивание отсюда">▶ Слушать отсюда</button><button type="button" data-translate>Перевести</button><button type="button" data-rewrite>Проще (${escapeHtml(lvlText)})</button><button type="button" data-summary>О чём абзац?</button>`;
+        const toggle = actions.querySelector('[data-tools-toggle]');
+        toggle.onclick = () => {
+            const open = !actions.classList.contains('is-open');
+            for (const other of activeArticle?.querySelectorAll('.paragraph-actions.is-open') || []) {
+                other.classList.remove('is-open');
+                other.querySelector('[data-tools-toggle]').textContent = '⋯';
+            }
+            actions.classList.toggle('is-open', open);
+            toggle.textContent = open ? '×' : '⋯';
+            toggle.setAttribute('aria-expanded', String(open));
+        };
         const speakButton = actions.querySelector('[data-speak-from]');
         speakButton.disabled = !speech.ttsSupported();
         speakButton.onclick = () => { const index = readableBlocks().indexOf(block); if (index >= 0) void playFrom(index); };
@@ -1163,6 +1229,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
 
     async function openBook(book) {
         stopReaderAudio();
+        detachReaderScroll?.();
         appShell?.classList.remove('is-reader-chrome-hidden');
         libraryRequest += 1;
         const requestId = ++bookRequest;
@@ -1237,7 +1304,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         root.querySelector('[data-chapter="prev"]').onclick = () => changeChapter(chapter - 1);
         root.querySelector('[data-chapter="next"]').onclick = () => changeChapter(chapter + 1);
         root.querySelector('[data-bookmark]').onclick = async () => {
-            const offset = Math.round(article.scrollTop);
+            const offset = readerScrolled(article);
             const blocks = readableBlocks();
             const snippet = blocks[firstVisibleBlockIndex(blocks)]?.textContent.trim().slice(0, 40) || '';
             try {
@@ -1252,7 +1319,7 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
                 root.querySelector('[data-bookmark]').textContent = '★';
             } catch (error) { showError(root, error); }
         };
-        root.querySelector('[data-progress]').style.width = `${progressPercent(activeBook)}%`;
+        setReaderProgress(progressPercent(activeBook));
         article.innerHTML = `<header><p class="eyebrow">${escapeHtml(chapterTitle)}</p><h1>${escapeHtml(activeBook.title)}</h1>${activeBook.author ? `<p class="reader-author">${escapeHtml(activeBook.author)}</p>` : ''}${profileMarkup(chapters[chapter]?.levelProfile)}</header>`;
         const ctx = wordContext(activeBookLanguage);
         const content = chapters[chapter]?.content || '';
@@ -1298,40 +1365,15 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
         }
         article.append(footer);
         const progress = activeBook.progress || {};
-        if (progress.scrollTop) article.scrollTop = progress.scrollTop;
-        lastReaderScrollTop = article.scrollTop;
-        const fraction = article.scrollHeight > article.clientHeight
-            ? (article.scrollTop + article.clientHeight) / article.scrollHeight
-            : 1;
-        const initialPercent = Math.min(100, Math.round((chapter + fraction) / chapters.length * 100));
+        if (progress.scrollTop) scrollReaderTo(progress.scrollTop);
+        else window.scrollTo(0, 0);
+        const initialPercent = Math.min(100, Math.round((chapter + readerFraction(article)) / chapters.length * 100));
         if (initialPercent > progressPercent(activeBook)) {
-            root.querySelector('[data-progress]').style.width = `${initialPercent}%`;
-            pendingProgress = { chapter, percent: initialPercent, scrollTop: article.scrollTop };
+            setReaderProgress(initialPercent);
+            pendingProgress = { chapter, percent: initialPercent, scrollTop: readerScrolled(article) };
             void flushProgress();
         }
-        article.onscroll = () => {
-            touchActivity();
-            const currentScrollTop = article.scrollTop;
-            const compactViewport = window.matchMedia?.('(max-width: 700px)').matches;
-            if (!compactViewport || currentScrollTop < 16 || currentScrollTop < lastReaderScrollTop - 4) {
-                appShell?.classList.remove('is-reader-chrome-hidden');
-            } else if (currentScrollTop > lastReaderScrollTop + 4) {
-                appShell?.classList.add('is-reader-chrome-hidden');
-            }
-            lastReaderScrollTop = currentScrollTop;
-            clearTimeout(scrollTimer);
-            const fraction = article.scrollHeight > article.clientHeight
-                ? (article.scrollTop + article.clientHeight) / article.scrollHeight
-                : 1;
-            const percent = Math.round((chapter + fraction) / chapters.length * 100);
-            pendingProgress = {
-                chapter,
-                percent: Math.max(progressPercent(activeBook), Math.min(100, percent)),
-                scrollTop: article.scrollTop,
-            };
-            root.querySelector('[data-progress]').style.width = `${pendingProgress.percent}%`;
-            scrollTimer = setTimeout(() => { void flushProgress(); }, 250);
-        };
+        bindReaderScroll(article, chapter, chapters.length);
         if (resumeListening) {
             resumeListening = false;
             if (speech.ttsSupported()) void playFrom(0);
@@ -1419,18 +1461,17 @@ export async function mountReader(root, { store = defaultStorage, lang = 'en', s
     if (initialBook) await openBook(initialBook);
     return () => {
         disposed = true;
+        detachReaderScroll?.();
+        appShell?.classList.remove('is-reader-chrome-hidden');
         document.removeEventListener('selectionchange', onSelectionChange);
         stopReaderAudio();
         bookRequest += 1;
         if (panel?.open) panel.close();
         if (activeArticle?.isConnected && activeBook) {
-            const fraction = activeArticle.scrollHeight > activeArticle.clientHeight
-                ? (activeArticle.scrollTop + activeArticle.clientHeight) / activeArticle.scrollHeight
-                : 1;
             pendingProgress = {
                 chapter: activeChapter,
-                percent: Math.max(progressPercent(activeBook), Math.min(100, Math.round((activeChapter + fraction) / (activeBook.chapters?.length || 1) * 100))),
-                scrollTop: activeArticle.scrollTop,
+                percent: Math.max(progressPercent(activeBook), Math.min(100, Math.round((activeChapter + readerFraction(activeArticle)) / (activeBook.chapters?.length || 1) * 100))),
+                scrollTop: readerScrolled(activeArticle),
             };
         }
         void flushProgress();
